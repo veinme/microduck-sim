@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MicroDuck · 仿真回放</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+  body { background: #dce6e9; color: #192831; font: 14px "Segoe UI", sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; }
+  .panel {
+    position: fixed; z-index: 1; left: 24px; top: 22px; max-width: calc(100vw - 48px);
+    background: #f7fbfbe8; border: 1px solid #ffffff; border-radius: 14px; padding: 16px 18px;
+    box-shadow: 0 8px 26px #213e4a13; pointer-events: none;
+  }
+  h1 { margin: 0 0 8px; font-size: 21px; letter-spacing: -0.5px; }
+  #status { margin: 0; color: #455963; }
+  #meters { margin-top: 12px; font: 600 13px ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+  #controls { margin: 13px 0 0; line-height: 1.8; color: #455963; }
+  kbd { padding: 1px 5px; color: #1c303a; background: #e7eef1; border-radius: 4px; }
+</style>
+<body>
+  <aside class="panel">
+    <h1>MicroDuck</h1>
+    <p id="status" role="status">正在连接仿真</p>
+    <div id="meters"></div>
+    <p id="controls"><kbd>W</kbd> 前进　<kbd>A</kbd>/<kbd>D</kbd> 转向　<kbd>S</kbd> 停车<br>
+      <kbd>1</kbd> 走路　<kbd>2</kbd> 跑步　<kbd>H</kbd> Happy</p>
+  </aside>
+  <script type="module" src="/viewer.js"></script>
+</body>
+</html>
