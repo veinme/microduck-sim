@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+IsaacLab/
+logs/
+checkpoints/
+policies/velstand.onnx
+reports/locomotion-current*.json
+reports/fixed-forward-evaluation.json
+reports/replays/
