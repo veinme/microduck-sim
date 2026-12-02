@@ -1,0 +1,21 @@
+[
+  {
+    "name": "velstand",
+    "repository": "pollen-robotics/microduck-policies",
+    "revision": "665ae4eb20bfe13bca1ef4ea6d4bb6b4a096e448",
+    "source_file": "velstand.onnx",
+    "local_file": "velstand.onnx",
+    "sha256": "2fc7f8ee6acd7d0d3f66a99927b5d5a56589aeed02ec714de329b252d5ccf492"
+  },
+  {
+    "name": "forward_v4",
+    "source_checkpoint": "2026-12-01_14-41-06-426_forward_v4_speed/model_6455.pt",
+    "source_checkpoint_sha256": "14ead5f78c47593cd347869cc57e29d70989177fe77900b223e21fc01f62e14b",
+    "local_file": "forward_v4.onnx",
+    "sha256": "3ad41a7e62e0c0b2f98858425f66b0166fa3b06a0705996106924681cc575b4f",
+    "export_parity": {
+      "sample_count": 48,
+      "max_absolute_action_error": 0.000001430511474609375
+    }
+  }
+]
