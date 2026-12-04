@@ -164,6 +164,10 @@ def run_keyboard(driver, viewer, browser=False):
         forward = gear if viewer.is_key_down("w") else 0
         if viewer.is_key_down("s"):
             forward = turn = 0
+        if browser:
+            vision_turn = viewer.vision_turn()
+            if vision_turn is not None:
+                forward, turn = 0, vision_turn
         if browser and viewer.consume_happy_request() and happy_step is None:
             happy_step = -1
             braking_steps = still_steps = 0

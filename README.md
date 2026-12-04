@@ -4,6 +4,22 @@
 
 [走路基线视频](demo/walking-baseline.mp4) · [Happy 视频](demo/happy.mp4) · [运动验证报告](reports/locomotion-validation.json)
 
+## 用中文指挥小鸭子看球
+
+完成下方的「启动仿真」，打开[前视相机控制页](http://127.0.0.1:8765/?vision=1)。等前视图显示红球和蓝球的坐标后，点「看向红球」，再输入「对准蓝球」并点「执行指令」。观察球框如何移向白色中线，以及停车时的球心坐标。首次使用时，视觉和语言模块分别下载预训练权重，随后在本机推理。
+
+| 文字指令示例 | 解析结果 | 仿真行为 |
+|---|---|---|
+| 请转身看看那颗红色的球 | `{"intent":"look_at","color":"红"}` | 根据红球的实时位置原地转身，对准后停车 |
+| 对准蓝球 | `{"intent":"look_at","color":"蓝"}` | 切换为蓝球 |
+| 停下吧 | `{"intent":"stop"}` | 结束对准并站立 |
+| 做个开心的动作 | `{"intent":"happy"}` | 执行 Happy 表演 |
+| 踢红球 | `{"intent":"unsupported"}` | 保持站立，提示当前支持的能力 |
+
+1. **从文字选目标。** 本机的 Qwen3-0.6B 将单条中文指令归为动作标签。程序校验标签和颜色，将它们转换成上表中的意图。点击颜色按钮和输入看球指令都会调用 `startAim(color)`。[语言模型和提示示例](scripts/microduck_language.py) · [Qwen 模型卡](https://huggingface.co/Qwen/Qwen3-0.6B)
+2. **从图像求转速。** 虚拟前视相机会随身体转动。浏览器每秒最多发送四张 320 × 240 的 JPEG。Faster R-CNN 用 COCO 预训练权重检测足球，程序根据框内像素区分红蓝。样例中红球中心在 x=93，画面中心在 x=160。控制器根据 +67 像素的偏差，给出约 +0.64 rad/s 的初始左转目标。[相机原图](reports/vision-camera-example.jpg) · [对应检测输出](reports/vision-camera-example.json) · [检测代码](scripts/microduck_vision.py) · [视觉控制器](web/viewer.js)
+3. **从转速生成关节动作。** 原地左转时，运动驱动把目标 `[0, 0, +0.64]` 写入 `policy[:, 48:51]`。已有的 `velstand.onnx` 每 20 毫秒根据完整的 61 维观测计算 14 个关节动作。球心进入画面中心 ±12 像素时，控制器将目标转速置零；连续三张有效图都符合条件便完成对准。目标消失或画面过期时也会停车。[运动驱动](scripts/play_microduck_locomotion.py)
+
 ## 启动仿真
 
 需要支持 CUDA 的 NVIDIA 显卡、Git、`uv` 与 Python 3.12。命令在 Linux 或 Windows 的 WSL2 Ubuntu 中运行。下面固定了用于验证的 Isaac Lab 版本。

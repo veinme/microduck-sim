@@ -1,10 +1,11 @@
 """Stream Newton's live link poses to a localhost WebGL viewer."""
 
 import asyncio
-from concurrent.futures import Future
+from concurrent.futures import Future, ProcessPoolExecutor
 import gzip
 from http import HTTPStatus
 import json
+from multiprocessing import get_context
 from pathlib import Path
 from struct import pack
 from threading import Event, Thread
@@ -21,6 +22,11 @@ from websockets.http11 import Response
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 PORT = 8765
 KEYS = {key: 1 << i for i, key in enumerate(("w", "a", "d", "s", "1", "2"))}
+
+
+def interpret_instruction(text):
+    from microduck_language import interpret
+    return interpret(text)
 
 
 def browser_meshes(model, body_names):
@@ -75,6 +81,7 @@ class BrowserViewer:
         self.assets = {
             "/": ("text/html; charset=utf-8", (WEB_DIR / "index.html").read_bytes(), None),
             "/viewer.js": ("text/javascript; charset=utf-8", (WEB_DIR / "viewer.js").read_bytes(), None),
+            "/vision.js": ("text/javascript; charset=utf-8", (WEB_DIR / "vision.js").read_bytes(), None),
             "/three.js": ("text/javascript; charset=utf-8",
                           gzip.compress((WEB_DIR / "vendor" / "three.module.min.js").read_bytes()), "gzip"),
             "/model": ("application/json", gzip.compress(json.dumps({
@@ -85,7 +92,10 @@ class BrowserViewer:
         self.connected = Event()
         self.started = Future()
         self._client = None
+        self._vision_pool = None
+        self._language_pool = None
         self._keys = 0
+        self._vision_turn = None
         self._last_input = 0.0
         self._happy_requested = Event()
         self._ticks = 0
@@ -105,6 +115,11 @@ class BrowserViewer:
     def is_key_down(self, key):
         return monotonic() - self._last_input < 0.65 and bool(self._keys & KEYS[key])
 
+    def vision_turn(self):
+        if monotonic() - self._last_input < 0.65:
+            return self._vision_turn
+        return None
+
     def consume_happy_request(self):
         requested = self._happy_requested.is_set()
         if requested:
@@ -121,35 +136,102 @@ class BrowserViewer:
             await asyncio.sleep(0.004)
 
     async def _handle(self, socket):
-        if self._client is not None:
-            await socket.close(code=1013, reason="The viewer already has a controller tab")
+        if socket.request.path == "/vision":
+            await self._vision(socket)
             return
-        self._client = socket
+        if socket.request.path == "/language":
+            await self._language(socket)
+            return
+        if self._client is None:
+            self._client = socket
         self.connected.set()
         sender = asyncio.create_task(self._send_frames(socket))
         try:
             async for message in socket:
+                if message == "claim":
+                    previous = self._client
+                    self._client = socket
+                    if previous is not socket:
+                        self._keys = 0
+                        self._vision_turn = None
+                        self._happy_requested.clear()
+                        if previous is not None:
+                            try:
+                                await previous.send("released")
+                            except ConnectionClosed:
+                                pass
+                    continue
+                if socket is not self._client:
+                    continue
                 if isinstance(message, bytes) and len(message) == 1:
                     if message[0] == 64:
                         self._happy_requested.set()
                     else:
+                        self._vision_turn = None
                         self._keys = message[0] & 63
                         self._last_input = monotonic()
+                elif isinstance(message, bytes) and len(message) == 2 and message[0] == 128:
+                    turn = int.from_bytes(message[1:], "little", signed=True)
+                    self._keys = 0
+                    self._vision_turn = max(-1.0, min(1.0, turn / 100))
+                    self._last_input = monotonic()
         except ConnectionClosed:
             pass
         finally:
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
-            self._keys = 0
-            self._happy_requested.clear()
-            self._client = None
+            if self._client is socket:
+                self._keys = 0
+                self._vision_turn = None
+                self._happy_requested.clear()
+                self._client = None
+
+    async def _language(self, socket):
+        async for text in socket:
+            if not isinstance(text, str) or not 1 <= len(text.strip()) <= 120:
+                await socket.send(json.dumps({"error": "请输入不超过 120 个字的一条指令"}, ensure_ascii=False))
+                continue
+            if self._language_pool is None:
+                self._language_pool = ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"))
+            try:
+                result = await asyncio.get_running_loop().run_in_executor(
+                    self._language_pool, interpret_instruction, text.strip()
+                )
+            except Exception as exc:
+                print(f"[LANGUAGE] {exc}", flush=True)
+                result = {"error": "语言模型加载或推理失败，请查看仿真终端"}
+            try:
+                await socket.send(json.dumps(result, ensure_ascii=False))
+            except ConnectionClosed:
+                return
+
+    async def _vision(self, socket):
+        try:
+            from microduck_vision import detect_camera_frame
+            # Give vision its own CUDA context while Newton captures physics graphs.
+            if self._vision_pool is None:
+                self._vision_pool = ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"))
+            async for frame in socket:
+                if not isinstance(frame, bytes):
+                    await socket.close(code=1003, reason="Expected JPEG")
+                    return
+                detections = await asyncio.get_running_loop().run_in_executor(
+                    self._vision_pool, detect_camera_frame, frame
+                )
+                await socket.send(json.dumps({"detections": detections}, ensure_ascii=False))
+        except ConnectionClosed:
+            pass
+        except Exception as exc:
+            print(f"[VISION] {exc}", flush=True)
+            await socket.send(json.dumps({"error": str(exc)}))
 
     def _http(self, socket, request):
-        if request.path == "/motion":
+        path = request.path.split("?", 1)[0]
+        if path in ("/motion", "/vision", "/language"):
             return None
-        if request.path not in self.assets:
+        if path not in self.assets:
             return socket.respond(HTTPStatus.NOT_FOUND, "Not found")
-        mime, content, encoding = self.assets[request.path]
+        mime, content, encoding = self.assets[path]
         headers = Headers({"Content-Type": mime, "Content-Length": str(len(content)), "Cache-Control": "no-store"})
         if encoding:
             headers["Content-Encoding"] = encoding
@@ -160,7 +242,7 @@ class BrowserViewer:
         async with serve(
             self._handle, "127.0.0.1", PORT, process_request=self._http,
             origins=[f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"],
-            compression=None, close_timeout=1, max_size=64,
+            compression=None, close_timeout=1, max_size=128 * 1024,
         ):
             self.started.set_result(asyncio.get_running_loop())
             await self._stopping.wait()
@@ -186,3 +268,7 @@ class BrowserViewer:
     def __exit__(self, *_):
         self._loop.call_soon_threadsafe(self._stopping.set)
         self._thread.join(timeout=3)
+        if self._vision_pool is not None:
+            self._vision_pool.shutdown(cancel_futures=True)
+        if self._language_pool is not None:
+            self._language_pool.shutdown(cancel_futures=True)

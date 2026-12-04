@@ -18,6 +18,17 @@
   #meters { margin-top: 12px; font: 600 13px ui-monospace, monospace; font-variant-numeric: tabular-nums; }
   #controls { margin: 13px 0 0; line-height: 1.8; color: #455963; }
   kbd { padding: 1px 5px; color: #1c303a; background: #e7eef1; border-radius: 4px; }
+  .panel a { display: inline-block; margin-top: 8px; pointer-events: auto; color: #156666; }
+  #vision { top: auto; bottom: 18px; width: min(352px, 46vw); padding: 10px; }
+  #vision canvas { height: auto; border-radius: 5px; margin: 6px 0; }
+  #vision-result { font-size: 13px; }
+  #aim-controls { margin-top: 9px; }
+  #aim-controls button { pointer-events: auto; margin: 0 2px 4px 0; padding: 5px 8px; font: inherit; cursor: pointer; }
+  #aim-status { margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+  #language { pointer-events: auto; margin-top: 10px; }
+  #language label { display: block; margin-bottom: 4px; }
+  #language input { width: min(67%, 210px); padding: 6px; font: inherit; }
+  #language-result { margin: 4px 0; overflow-wrap: anywhere; }
 </style>
 <body>
   <aside class="panel">
@@ -26,6 +37,24 @@
     <div id="meters"></div>
     <p id="controls"><kbd>W</kbd> 前进　<kbd>A</kbd>/<kbd>D</kbd> 转向　<kbd>S</kbd> 停车<br>
       <kbd>1</kbd> 走路　<kbd>2</kbd> 跑步　<kbd>H</kbd> Happy</p>
+    <a id="vision-link" href="/?vision=1">打开前视识别</a>
+  </aside>
+  <aside class="panel" id="vision" hidden>
+    <strong>小鸭子前视相机</strong>
+    <canvas id="eye" width="320" height="240"></canvas>
+    <div id="vision-result" role="status">正在连接检测器</div>
+    <div id="aim-controls" hidden>
+      <button type="button" data-target="红">看向红球</button>
+      <button type="button" data-target="蓝">看向蓝球</button>
+      <button type="button" id="aim-cancel">停止对准</button>
+      <p id="aim-status" role="status">键盘控制</p>
+      <form id="language">
+        <label for="instruction">给小鸭子一句指令</label>
+        <input id="instruction" maxlength="120" placeholder="请转身看看那颗蓝球" required>
+        <button type="submit">执行指令</button>
+        <p id="language-result" role="status">可以看向红球或蓝球、停车、表演 Happy。</p>
+      </form>
+    </div>
   </aside>
   <script type="module" src="/viewer.js"></script>
 </body>

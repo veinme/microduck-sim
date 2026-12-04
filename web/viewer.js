@@ -78,13 +78,26 @@ async function start() {
       : gear === "1" ? "已连接 · 走路档" : "已连接 · 跑步档";
   }
   socket.onopen = showStatus;
-  socket.onclose = () => { status.textContent = demo ? "演示已结束" : "仿真已断开，刷新可重连"; };
+  socket.onclose = () => {
+    invalidateInstruction();
+    cancelAim("仿真已断开");
+    status.textContent = demo ? "演示已结束" : "仿真已断开，刷新可重连";
+  };
   socket.onmessage = ({ data }) => {
+    if (data === "released") {
+      clearKeys();
+      aimStatus.textContent = "另一页面已接管";
+      return;
+    }
     const pose = new Float32Array(data);
     if (pose.length !== poseHeader + links.length * 7) return;
     if (phase !== pose[2]) {
       phase = pose[2];
       showStatus();
+    }
+    if (latest && latest.pose[1] !== pose[1]) {
+      invalidateInstruction();
+      cancelAim("仿真已重置");
     }
     previous = latest;
     latest = { pose, arrival: performance.now() };
@@ -93,25 +106,159 @@ async function start() {
   };
 
   const held = new Set();
+  const aimStatus = document.querySelector("#aim-status");
+  let aimColor = null, aimStarted = 0, lastCapture = -Infinity;
+  let aimTurn = 0, centeredFrames = 0;
+  let sameSideSince = 0;
+  const languageStatus = document.querySelector("#language-result");
+  let pendingLanguage = null;
+
+  function invalidateInstruction() {
+    if (!pendingLanguage) return;
+    const old = pendingLanguage;
+    pendingLanguage = null;
+    old.close();
+    languageStatus.textContent = "上一条指令已取消";
+  }
+
+  function claimControl() {
+    if (socket.readyState === WebSocket.OPEN) socket.send("claim");
+  }
+
+  function cancelAim(message = "键盘控制") {
+    aimColor = null;
+    aimTurn = centeredFrames = 0;
+    aimStatus.textContent = message;
+  }
+
+  function steerFromDetection(detections, capturedAt) {
+    if (!aimColor || capturedAt < aimStarted) return;
+    lastCapture = capturedAt;
+    if (performance.now() - capturedAt > 500) {
+      aimTurn = centeredFrames = 0;
+      aimStatus.textContent = "等待新画面 · 停车";
+      sendKeys();
+      return;
+    }
+    const ball = detections.find(item => item.color === aimColor);
+    if (!ball) {
+      aimTurn = centeredFrames = 0;
+      aimStatus.textContent = "等待" + aimColor + "球进入视野 · 停车";
+    } else {
+      const error = 160 - ball.center_x;
+      if (Math.abs(error) <= 12) {
+        aimTurn = 0;
+        centeredFrames++;
+        aimStatus.textContent = "保持站立 · 确认对准";
+        if (centeredFrames >= 3) cancelAim("已对准" + aimColor + "球 · x=" + ball.center_x + " · 停车");
+      } else {
+        centeredFrames = 0;
+        if (Math.sign(error) !== Math.sign(aimTurn)) sameSideSince = capturedAt;
+        // A small constant yaw command can leave the feet planted. Increase it
+        // gently while the target stays on the same side of the centre line.
+        const minimumTurn = Math.min(0.72, 0.34 + (capturedAt - sameSideSince) / 4000);
+        const magnitude = Math.min(1, Math.max(minimumTurn, Math.abs(error) / 90));
+        aimTurn = Math.round(100 * Math.sign(error) * magnitude);
+        const rate = (0.86 * aimTurn / 100).toFixed(2);
+        aimStatus.textContent = aimColor + "球 · 偏差 " + error + " px · "
+          + (error > 0 ? "左转 " : "右转 ") + rate + " rad/s";
+      }
+    }
+    sendKeys();
+  }
+
   function sendKeys() {
     if (socket.readyState !== WebSocket.OPEN) return;
+    if (aimColor) {
+      const now = performance.now();
+      if (now - lastCapture > 500 || !latest || now - latest.arrival > 350) {
+        if (aimTurn || centeredFrames) aimStatus.textContent = "等待新画面 · 停车";
+        aimTurn = centeredFrames = 0;
+      }
+      socket.send(new Uint8Array([128, aimTurn]));
+      return;
+    }
     let mask = gear === "1" ? 16 : 32;
     for (const key of held) mask |= keyBits.get(key);
     socket.send(Uint8Array.of(mask));
   }
   function clearKeys() {
+    invalidateInstruction();
     held.clear();
+    cancelAim();
     sendKeys();
+  }
+  const vision = new URLSearchParams(location.search).has("vision")
+    ? (await import("/vision.js")).startVision(scene, steerFromDetection) : null;
+  if (vision && !demo) {
+    document.querySelector("#aim-controls").hidden = false;
+    function startAim(color) {
+      clearKeys();
+      if (socket.readyState !== WebSocket.OPEN || phase !== 0) {
+        aimStatus.textContent = "等待仿真进入运动控制";
+        return;
+      }
+      claimControl();
+      aimColor = color;
+      aimStarted = performance.now();
+      aimTurn = centeredFrames = 0;
+      aimStatus.textContent = "正在找" + color + "球";
+      sendKeys();
+    }
+    for (const button of document.querySelectorAll("[data-target]")) {
+      button.onclick = () => startAim(button.dataset.target);
+    }
+    document.querySelector("#aim-cancel").onclick = () => { claimControl(); clearKeys(); };
+    document.querySelector("#language").onsubmit = event => {
+      event.preventDefault();
+      const text = document.querySelector("#instruction").value.trim();
+      if (!text) return;
+      clearKeys();
+      if (socket.readyState !== WebSocket.OPEN || phase !== 0) {
+        languageStatus.textContent = "请等待运动控制就绪";
+        return;
+      }
+      claimControl();
+      sendKeys();
+      languageStatus.textContent = "Qwen 正在理解指令，首次加载需要稍等";
+      const request = new WebSocket("ws://" + location.host + "/language");
+      pendingLanguage = request;
+      request.onopen = () => { if (request === pendingLanguage) request.send(text); };
+      request.onclose = () => {
+        if (request !== pendingLanguage) return;
+        pendingLanguage = null;
+        languageStatus.textContent = "语言服务已断开，可以再次提交";
+      };
+      request.onmessage = event => {
+        if (request !== pendingLanguage) return;
+        pendingLanguage = null;
+        request.close();
+        const result = JSON.parse(event.data);
+        if (result.error) { languageStatus.textContent = result.error; return; }
+        languageStatus.textContent = "Qwen → " + JSON.stringify(result);
+        if (socket.readyState !== WebSocket.OPEN || phase !== 0) return;
+        if (result.intent === "look_at" && ["红", "蓝"].includes(result.color)) startAim(result.color);
+        else if (result.intent === "happy") socket.send(Uint8Array.of(64));
+        else if (result.intent === "stop") { clearKeys(); aimStatus.textContent = "已停车"; }
+        else aimStatus.textContent = "没有匹配的动作 · 保持站立";
+      };
+    };
   }
   if (!demo) {
     addEventListener("keydown", event => {
+      if (event.target instanceof HTMLInputElement) return;
       const key = event.key.toLowerCase();
       if (key === "h") {
         event.preventDefault();
+        claimControl();
+        clearKeys();
         if (!event.repeat && socket.readyState === WebSocket.OPEN) socket.send(Uint8Array.of(64));
         return;
       }
       if (!keyBits.has(key) && key !== "1" && key !== "2") return;
+      if (!event.repeat) claimControl();
+      invalidateInstruction();
+      cancelAim();
       event.preventDefault();
       if (key === "1" || key === "2") {
         gear = key;
@@ -122,6 +269,7 @@ async function start() {
       sendKeys();
     });
     addEventListener("keyup", event => {
+      if (event.target instanceof HTMLInputElement) return;
       held.delete(event.key.toLowerCase());
       sendKeys();
     });
@@ -158,6 +306,7 @@ async function start() {
       grid.position.set(Math.round(focus.x / 0.2) * 0.2, Math.round(focus.y / 0.2) * 0.2, -0.005);
       camera.position.set(focus.x + 0.90, focus.y + 0.70, 0.51);
       camera.lookAt(focus);
+      if (vision && now - latest.arrival < 350) vision(now, latest.pose, poseHeader);
     }
     renderer.render(scene, camera);
     frames++;
